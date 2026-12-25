@@ -105,7 +105,7 @@ class _ScalperHomePageState extends State<ScalperHomePage> {
     _channel = WebSocketChannel.connect(uri);
     setState(() {
       isRunning = true;
-      _addLog('بدأ البوت (LONG/SHORT + تعدد صفقات منضبط)');
+      _addLog('بدأ البوت (LONG/SHORT + تعدد صفقات + شارت)');
     });
 
     _sub = _channel!.stream.listen(
@@ -260,7 +260,7 @@ class _ScalperHomePageState extends State<ScalperHomePage> {
       return false;
     }
 
-    // توازن الاتجاه: السماح بصفقتين في اتجاه واحد كحد أقصى ما لم يكن الاتجاه واضحاً
+    // توازن الاتجاه: السماح بصفقتين في اتجاه واحد كحد أقصى
     final sameSideCount = openPositions.where((p) => p.side == side).length;
     if (sameSideCount >= 2) return false;
 
@@ -351,12 +351,18 @@ class _ScalperHomePageState extends State<ScalperHomePage> {
             Text(
               'الصفقات المفتوحة: ${openPositions.length}/$maxOpenPositions (LONG: $longCount | SHORT: $shortCount)',
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             ElevatedButton(
               onPressed: toggleBot,
               child: Text(isRunning ? 'إيقاف البوت' : 'تشغيل البوت التجريبي'),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            PriceLevelsChart(
+              prices: prices,
+              lastPrice: lastPrice,
+              activePosition: openPositions.isNotEmpty ? openPositions.last : null,
+            ),
+            const SizedBox(height: 12),
             const Text('سجل التنفيذ الوهمي:', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Expanded(
@@ -370,4 +376,138 @@ class _ScalperHomePageState extends State<ScalperHomePage> {
       ),
     );
   }
+}
+
+class PriceLevelsChart extends StatelessWidget {
+  final List<double> prices;
+  final double? lastPrice;
+  final PaperPosition? activePosition;
+
+  const PriceLevelsChart({
+    super.key,
+    required this.prices,
+    required this.lastPrice,
+    required this.activePosition,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 210,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF12151C),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: CustomPaint(
+        painter: _PriceLevelsPainter(
+          prices: prices,
+          lastPrice: lastPrice,
+          pos: activePosition,
+        ),
+        child: Container(),
+      ),
+    );
+  }
+}
+
+class _PriceLevelsPainter extends CustomPainter {
+  final List<double> prices;
+  final double? lastPrice;
+  final PaperPosition? pos;
+
+  _PriceLevelsPainter({
+    required this.prices,
+    required this.lastPrice,
+    required this.pos,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (prices.length < 2) return;
+
+    final values = <double>[...prices];
+    if (lastPrice != null) values.add(lastPrice!);
+    if (pos != null) {
+      values.addAll([pos!.entryPrice, pos!.sl, pos!.tp]);
+    }
+
+    double minVal = values.reduce(min);
+    double maxVal = values.reduce(max);
+    if ((maxVal - minVal).abs() < 1e-6) {
+      minVal -= 10;
+      maxVal += 10;
+    }
+    final pad = (maxVal - minVal) * 0.12;
+    minVal -= pad;
+    maxVal += pad;
+
+    double yFor(double price) {
+      final ratio = (price - minVal) / (maxVal - minVal);
+      return size.height * (1.0 - ratio.clamp(0.0, 1.0));
+    }
+
+    void drawLevel(double price, Color color, String label) {
+      final y = yFor(price);
+      final paint = Paint()
+        ..color = color
+        ..strokeWidth = 1.4;
+
+      const dashWidth = 6.0;
+      const dashSpace = 4.0;
+      double x = 0;
+      while (x < size.width - 65) {
+        canvas.drawLine(
+          Offset(x, y),
+          Offset(min(x + dashWidth, size.width - 65), y),
+          paint,
+        );
+        x += dashWidth + dashSpace;
+      }
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '$label ${price.toStringAsFixed(0)}',
+          style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(
+        canvas,
+        Offset(size.width - tp.width - 2, (y - 12).clamp(0, size.height - 14)),
+      );
+    }
+
+    if (pos != null) {
+      drawLevel(pos!.tp, Colors.greenAccent, 'TP');
+      drawLevel(
+        pos!.entryPrice,
+        Colors.lightBlueAccent,
+        pos!.side == TradeSide.long ? 'L-ENT' : 'S-ENT',
+      );
+      drawLevel(pos!.sl, Colors.redAccent, 'SL');
+    }
+
+    final linePaint = Paint()
+      ..color = Colors.amber
+      ..strokeWidth = 2.0
+      ..style = PaintingStyle.stroke;
+
+    final path = Path();
+    final visible = prices.length > 90 ? prices.sublist(prices.length - 90) : prices;
+    for (int i = 0; i < visible.length; i++) {
+      final x = (i / (visible.length - 1)) * (size.width - 68);
+      final y = yFor(visible[i]);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(path, linePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PriceLevelsPainter oldDelegate) => true;
 }
